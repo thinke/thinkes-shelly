@@ -1,0 +1,197 @@
+// Shelly script (Gen3/Gen4, e.g. The Pill): auto-discovers ThermoPro
+// TP357/TP357S/TP358/TP359 BLE thermometers and shows each one's temperature
+// (degC) and relative humidity (%) as virtual components, created on the fly.
+//
+// Component ids are derived from the sensor MAC, so the same sensor always
+// lands on the same ids (also after reboot or script restart):
+//   slot   = (last 2 MAC bytes) % SLOTS, probing forward on collision
+//   number:(200 + 2*slot)     -> "<model> <mac3> Temp"   degC
+//   number:(200 + 2*slot + 1) -> "<model> <mac3> RH"     %
+//   group:(200 + slot)        -> "<model> <mac3>"        (CFG.group)
+// Existing components are recognised by the MAC tag in their name.
+//
+// Broadcast format (manufacturer data, no pairing needed):
+//   key "f2c2" (company id field; low byte c2 = marker, high byte = temp LSB)
+//   data[0] = temp MSB, data[1] = RH %, last 6 bytes = MAC reversed
+//   e.g. key f2c2, data 00 1e .. -> 0x00f2 = 242 -> 24.2 degC, 0x1e = 30 %
+
+let CFG = {
+  idBase: 200,      // first virtual component id
+  slots: 50,        // ids 200..299 -> 50 temp/RH pairs
+  group: true,      // also create a group card per sensor
+  maxQueue: 30,     // drop value updates if RPC queue is backed up
+  debug: false,
+};
+
+// UTF-8 degree sign built from bytes: the Shelly JS engine rejects
+// non-ASCII string literals.
+let DEG_C = String.fromCharCode(0xc2, 0xb0) + "C";
+
+let devs = {};      // mac -> {st: "new"|"setup"|"ready"|"fail", ...}
+let q = [];
+let busy = false;
+
+function log(s) { if (CFG.debug) print("[tp357] " + s); }
+
+// Serialise RPC calls: Shelly scripts allow only a few in flight.
+function call(method, params, cb) {
+  q.push([method, params, cb]);
+  pump();
+}
+function pump() {
+  if (busy || q.length === 0) return;
+  busy = true;
+  let j = q.splice(0, 1)[0];
+  Shelly.call(j[0], j[1], function (res, err, msg) {
+    busy = false;
+    if (j[2]) j[2](res, err, msg);
+    pump();
+  });
+}
+
+function hex2(n) { return (n < 16 ? "0" : "") + n.toString(16); }
+
+function tagOf(mac) {
+  // "e8:64:5d:03:67:1a" -> "03671A"
+  return (mac.slice(9, 11) + mac.slice(12, 14) + mac.slice(15, 17)).toUpperCase();
+}
+
+function startSlot(mac) {
+  return parseInt(mac.slice(12, 14) + mac.slice(15, 17), 16) % CFG.slots;
+}
+
+// Parse a TP357-family advertisement; returns {t, h} or null.
+function parse(res) {
+  let md = res.manufacturer_data;
+  if (!md) return null;
+  let mac = res.addr;
+  for (let key in md) {
+    if (key.length !== 4 || key.slice(2, 4) !== "c2") continue;
+    let d = md[key];
+    if (d.length < 8) continue;
+    // last 6 bytes must be our MAC reversed
+    let m = "";
+    for (let i = 0; i < 6; i++) {
+      m += hex2(d.charCodeAt(d.length - 1 - i)) + (i < 5 ? ":" : "");
+    }
+    if (m !== mac) continue;
+    let raw = (d.charCodeAt(0) << 8) | parseInt(key.slice(0, 2), 16);
+    if (raw & 0x8000) raw -= 0x10000;
+    let h = d.charCodeAt(1);
+    if (h > 100) return null;
+    return { t: raw / 10, h: h };
+  }
+  return null;
+}
+
+function numCfg(name, unit, min, max, step) {
+  return {
+    name: name, min: min, max: max, persisted: false,
+    meta: { ui: { view: "label", unit: unit, step: step } },
+  };
+}
+
+// Find (or create) the component pair for a sensor, probing slots.
+function setup(dev, tries) {
+  if (tries >= CFG.slots) {
+    dev.st = "fail";
+    print("[tp357] no free slot for " + dev.mac);
+    return;
+  }
+  let slot = (dev.slot0 + tries) % CFG.slots;
+  let tid = CFG.idBase + 2 * slot;
+  let hid = tid + 1;
+  call("Number.GetConfig", { id: tid }, function (res, err) {
+    if (!err && res) {
+      if (res.name && res.name.indexOf(dev.tag) >= 0) {
+        return ensureRH(dev, slot, tid, hid);       // ours already
+      }
+      return setup(dev, tries + 1);                 // taken by something else
+    }
+    // free: create temperature + humidity (+ group)
+    call("Virtual.Add", { type: "number", id: tid,
+      config: numCfg(dev.label + " Temp", DEG_C, -40, 70, 0.1) },
+      function (r1, e1) {
+        if (e1) return setup(dev, tries + 1);
+        call("Virtual.Add", { type: "number", id: hid,
+          config: numCfg(dev.label + " RH", "%", 0, 100, 1) },
+          function (r2, e2) {
+            if (e2) {
+              print("[tp357] RH create failed for " + dev.mac + ": " + e2);
+              dev.st = "fail";
+              return;
+            }
+            print("[tp357] added " + dev.label + " -> number:" + tid + "/" + hid);
+            ready(dev, slot, tid, hid);
+          });
+      });
+  });
+}
+
+// Temp exists (ours): make sure the RH twin exists too (half-done setup).
+function ensureRH(dev, slot, tid, hid) {
+  call("Number.GetConfig", { id: hid }, function (res, err) {
+    if (!err && res) return ready(dev, slot, tid, hid);
+    call("Virtual.Add", { type: "number", id: hid,
+      config: numCfg(dev.label + " RH", "%", 0, 100, 1) },
+      function (r, e) {
+        if (e) { dev.st = "fail"; print("[tp357] RH create failed: " + e); return; }
+        ready(dev, slot, tid, hid);
+      });
+  });
+}
+
+function ready(dev, slot, tid, hid) {
+  dev.tid = tid; dev.hid = hid; dev.st = "ready";
+  log(dev.mac + " ready on " + tid + "/" + hid);
+  if (CFG.group) {
+    let gid = CFG.idBase + slot;
+    call("Virtual.Add", { type: "group", id: gid, config: { name: dev.label } },
+      function () {
+        // ignore "already exists"; (re)set membership either way
+        call("Group.Set", { id: gid,
+          value: ["number:" + tid, "number:" + hid] });
+      });
+  }
+  push(dev);
+}
+
+function push(dev) {
+  if (dev.st !== "ready" || dev.t === null) return;
+  if (q.length > CFG.maxQueue) return;
+  if (dev.t !== dev.st_t) {
+    dev.st_t = dev.t;
+    call("Number.Set", { id: dev.tid, value: dev.t });
+  }
+  if (dev.h !== dev.st_h) {
+    dev.st_h = dev.h;
+    call("Number.Set", { id: dev.hid, value: dev.h });
+  }
+}
+
+function onScan(ev, res) {
+  if (ev !== BLE.Scanner.SCAN_RESULT || !res || !res.addr) return;
+  let v = parse(res);
+  if (!v) return;
+  let dev = devs[res.addr];
+  if (!dev) {
+    let model = (res.local_name && res.local_name.indexOf("TP3") === 0)
+      ? res.local_name.split(" ")[0] : "TP357";
+    dev = {
+      mac: res.addr, tag: tagOf(res.addr), slot0: startSlot(res.addr),
+      st: "setup", t: null, h: null, st_t: null, st_h: null,
+    };
+    dev.label = model + " " + dev.tag;
+    devs[res.addr] = dev;
+    print("[tp357] found " + res.addr + " " + v.t + " C " + v.h + "%");
+    setup(dev, 0);
+  }
+  dev.t = v.t;
+  dev.h = v.h;
+  push(dev);
+}
+
+if (!BLE.Scanner.isRunning()) {
+  BLE.Scanner.Start({ duration_ms: BLE.Scanner.INFINITE_SCAN, active: true });
+}
+BLE.Scanner.Subscribe(onScan);
