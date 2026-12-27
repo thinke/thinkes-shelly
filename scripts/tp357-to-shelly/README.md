@@ -42,7 +42,7 @@ The script keeps its data in the device's key-value store (KVS):
 | KVS key | Value | Who writes it |
 | --- | --- | --- |
 | `tp357_<tag>` | The sensor's name, e.g. `"Bedroom"` | The script creates it with the default name when it first sees the sensor. You edit it. |
-| `tp357_slots` | Each sensor's slot, e.g. `{"03671A": 44}` | The script. Don't edit it. |
+| `tp357_slots` | Each sensor's slot as a JSON string, e.g. `"{\"03671A\":44}"` | The script. Don't edit it. |
 
 To rename a sensor, set its key. In a browser:
 

@@ -5,7 +5,8 @@
 // Names and ids are kept in KVS, so they survive reboots and renames:
 //   tp357_<mac3>  = "Bedroom"    name of the sensor; created on discovery as
 //                                "<model> <mac3>", edit it to rename
-//   tp357_slots   = {"03671A": 44, ...}   slot of each sensor (don't edit)
+//   tp357_slots   = '{"03671A":44,...}'  slot of each sensor, JSON string
+//                                (don't edit)
 // A new sensor gets slot (last 2 MAC bytes) % slots, probing forward on
 // collision, and keeps it from then on:
 //   number:(200 + 2*slot)     -> "<name> Temp"      degC
@@ -138,7 +139,8 @@ function saveName(dev) {
 function saveSlots() {
   let v = JSON.stringify(slots);
   if (v.length > 253) print("[tp357] warning: " + slotsKey() + " is too long for KVS");
-  call("KVS.Set", { key: slotsKey(), value: slots }, function (r, e, msg) {
+  // stored as a JSON string: the Shelly UI shows objects as [object Object]
+  call("KVS.Set", { key: slotsKey(), value: v }, function (r, e, msg) {
     if (e) print("[tp357] saving " + slotsKey() + " failed: " + msg);
   });
 }
@@ -365,7 +367,14 @@ if (!BLE.Scanner.isRunning()) {
 battInit();
 // Load the saved slots before handling any sensor, so ids stay the same.
 call("KVS.Get", { key: slotsKey() }, function (res, err) {
-  if (!err && res && res.value && typeof res.value === "object") slots = res.value;
+  if (!err && res && res.value) {
+    let v = res.value;
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch (e) { v = null; } }
+    if (v && typeof v === "object") {
+      slots = v;
+      if (typeof res.value === "object") saveSlots();   // old format: rewrite
+    }
+  }
   log("slots " + JSON.stringify(slots));
   BLE.Scanner.Subscribe(onScan);
   Timer.set(CFG.nameRefreshS * 1000, true, refreshNames);
