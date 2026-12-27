@@ -38,7 +38,13 @@ The thermometers put their readings in the **manufacturer specific data** (AD ty
   | `3` | Unknown |
 
   The script shows these levels in one shared text component (see below).
-- **MAC:** the script only accepts a packet whose last 6 bytes match the address it was received from, byte-reversed. This filters out other devices that happen to send `0xC2` first. Note that the example packets below from TP357/TP358/TP357S are only 6–7 bytes long and have no MAC at the end; the script would skip packets like that.
+- **MAC:** the long form ends with the sender's MAC address, byte-reversed. Some models send a short form without it (see the TP357/TP358 examples below). The script accepts a packet if either:
+  - its last 6 bytes match the address it was received from, or
+  - the sender has advertised a name starting with `TP3`.
+
+  This keeps other devices that happen to send `0xC2` first from being picked up.
+
+  Three TP357S sensors listened to on 2026-12-27 all sent the 13-byte long form, e.g. `c2 c7 00 29 22 0b 01 1a 67 03 5d 64 e8` from `E8:64:5D:03:67:1A` (19.9 °C, 41 %, battery full).
 
 The battery bits and examples come from the open-source decoders in [ESPHome](https://esphome.io/components/sensor/thermopro_ble/) and [Bluetooth-Devices/thermopro-ble](https://github.com/Bluetooth-Devices/thermopro-ble), which uses a TP357S on a lab power supply to verify the battery bits. Nobody has published what the bytes after the battery byte mean.
 

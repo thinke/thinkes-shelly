@@ -16,6 +16,7 @@
 //   key "f2c2" (company id field; low byte c2 = marker, high byte = temp LSB)
 //   data[0] = temp MSB, data[1] = RH %, data[2] bits 0-1 = battery
 //   (0 low, 1 half, 2 full, 3 unknown), last 6 bytes = MAC reversed
+//   (some models leave the MAC out; see parse())
 //   e.g. key f2c2, data 00 1e .. -> 0x00f2 = 242 -> 24.2 degC, 0x1e = 30 %
 
 let CFG = {
@@ -35,7 +36,8 @@ let DEG_C = String.fromCharCode(0xc2, 0xb0) + "C";
 let BATT = ["low", "half", "full", "?"];
 let BATT_NAME = "TP357 battery";
 
-let devs = {};      // mac -> {st: "new"|"setup"|"ready"|"fail", ...}
+let devs = {};
+let tp3 = {};       // mac -> true once it advertised a "TP3..." name      // mac -> {st: "new"|"setup"|"ready"|"fail", ...}
 let q = [];
 let busy = false;
 let battReady = false;
@@ -70,25 +72,34 @@ function startSlot(mac) {
   return parseInt(mac.slice(12, 14) + mac.slice(15, 17), 16) % CFG.slots;
 }
 
-// Parse a TP357-family advertisement; returns {t, h} or null.
+// True if the last 6 bytes of d are the MAC "aa:bb:..:ff" reversed.
+function macTail(d, mac) {
+  if (d.length < 8) return false;
+  let m = "";
+  for (let i = 0; i < 6; i++) {
+    m += hex2(d.charCodeAt(d.length - 1 - i)) + (i < 5 ? ":" : "");
+  }
+  return m === mac;
+}
+
+// Parse a TP357-family advertisement; returns {t, h, b} or null.
+// Long form: data ends with the MAC reversed (TP357S, TP349).
+// Short form: no MAC (seen from TP357/TP358); accepted only from a device
+// that has advertised a "TP3..." name, so stray 0xC2 data is ignored.
 function parse(res) {
   let md = res.manufacturer_data;
   if (!md) return null;
   let mac = res.addr;
+  if (res.local_name && res.local_name.indexOf("TP3") === 0) tp3[mac] = true;
   for (let key in md) {
     if (key.length !== 4 || key.slice(2, 4) !== "c2") continue;
     let d = md[key];
-    if (d.length < 8) continue;
-    // last 6 bytes must be our MAC reversed
-    let m = "";
-    for (let i = 0; i < 6; i++) {
-      m += hex2(d.charCodeAt(d.length - 1 - i)) + (i < 5 ? ":" : "");
-    }
-    if (m !== mac) continue;
+    if (d.length < 3) continue;
+    if (!macTail(d, mac) && !tp3[mac]) continue;
     let raw = (d.charCodeAt(0) << 8) | parseInt(key.slice(0, 2), 16);
     if (raw & 0x8000) raw -= 0x10000;
     let h = d.charCodeAt(1);
-    if (h > 100) return null;
+    if (h > 100) return null;   // also catches "no reading" (ff ff ff)
     return { t: raw / 10, h: h, b: d.charCodeAt(2) & 3 };
   }
   return null;
