@@ -8,17 +8,22 @@
 //   number:(200 + 2*slot)     -> "<model> <mac3> Temp"   degC
 //   number:(200 + 2*slot + 1) -> "<model> <mac3> RH"     %
 //   group:(200 + slot)        -> "<model> <mac3>"        (CFG.group)
+//   text:200                  -> "TP357 battery"         one for all sensors,
+//                                 e.g. "03671A full, 5D0B12 low" (CFG.battery)
 // Existing components are recognised by the MAC tag in their name.
 //
 // Broadcast format (manufacturer data, no pairing needed):
 //   key "f2c2" (company id field; low byte c2 = marker, high byte = temp LSB)
-//   data[0] = temp MSB, data[1] = RH %, last 6 bytes = MAC reversed
+//   data[0] = temp MSB, data[1] = RH %, data[2] bits 0-1 = battery
+//   (0 low, 1 half, 2 full, 3 unknown), last 6 bytes = MAC reversed
 //   e.g. key f2c2, data 00 1e .. -> 0x00f2 = 242 -> 24.2 degC, 0x1e = 30 %
 
 let CFG = {
   idBase: 200,      // first virtual component id
   slots: 50,        // ids 200..299 -> 50 temp/RH pairs
   group: true,      // also create a group card per sensor
+  battery: true,    // one text component listing every sensor's battery
+  batteryTextId: 200,
   maxQueue: 30,     // drop value updates if RPC queue is backed up
   debug: false,
 };
@@ -27,9 +32,14 @@ let CFG = {
 // non-ASCII string literals.
 let DEG_C = String.fromCharCode(0xc2, 0xb0) + "C";
 
+let BATT = ["low", "half", "full", "?"];
+let BATT_NAME = "TP357 battery";
+
 let devs = {};      // mac -> {st: "new"|"setup"|"ready"|"fail", ...}
 let q = [];
 let busy = false;
+let battReady = false;
+let battShown = null;
 
 function log(s) { if (CFG.debug) print("[tp357] " + s); }
 
@@ -79,7 +89,7 @@ function parse(res) {
     if (raw & 0x8000) raw -= 0x10000;
     let h = d.charCodeAt(1);
     if (h > 100) return null;
-    return { t: raw / 10, h: h };
+    return { t: raw / 10, h: h, b: d.charCodeAt(2) & 3 };
   }
   return null;
 }
@@ -169,6 +179,45 @@ function push(dev) {
   }
 }
 
+// Find or create the shared battery text component.
+function battInit() {
+  if (!CFG.battery) return;
+  let id = CFG.batteryTextId;
+  call("Text.GetConfig", { id: id }, function (res, err) {
+    if (!err && res) {
+      if (res.name !== BATT_NAME) {
+        print("[tp357] text:" + id + " is in use (" + res.name + "), battery not shown");
+        return;
+      }
+      battReady = true;
+      return battPush();
+    }
+    call("Virtual.Add", { type: "text", id: id, config: {
+        name: BATT_NAME, max_len: 255, persisted: false,
+        meta: { ui: { view: "label" } } } },
+      function (r, e, msg) {
+        if (e) { print("[tp357] battery text create failed: " + msg); return; }
+        print("[tp357] added battery -> text:" + id);
+        battReady = true;
+        battPush();
+      });
+  });
+}
+
+// Write "<tag> <level>, ..." for all sensors, only when it changes.
+function battPush() {
+  if (!battReady) return;
+  let s = "";
+  for (let mac in devs) {
+    let dev = devs[mac];
+    if (dev.b === null) continue;
+    s += (s === "" ? "" : ", ") + dev.tag + " " + BATT[dev.b];
+  }
+  if (s === battShown || q.length > CFG.maxQueue) return;
+  battShown = s;
+  call("Text.Set", { id: CFG.batteryTextId, value: s });
+}
+
 function onScan(ev, res) {
   if (ev !== BLE.Scanner.SCAN_RESULT || !res || !res.addr) return;
   let v = parse(res);
@@ -179,7 +228,7 @@ function onScan(ev, res) {
       ? res.local_name.split(" ")[0] : "TP357";
     dev = {
       mac: res.addr, tag: tagOf(res.addr), slot0: startSlot(res.addr),
-      st: "setup", t: null, h: null, st_t: null, st_h: null,
+      st: "setup", t: null, h: null, b: null, st_t: null, st_h: null,
     };
     dev.label = model + " " + dev.tag;
     devs[res.addr] = dev;
@@ -189,9 +238,14 @@ function onScan(ev, res) {
   dev.t = v.t;
   dev.h = v.h;
   push(dev);
+  if (v.b !== dev.b) {
+    dev.b = v.b;
+    battPush();
+  }
 }
 
 if (!BLE.Scanner.isRunning()) {
   BLE.Scanner.Start({ duration_ms: BLE.Scanner.INFINITE_SCAN, active: true });
 }
+battInit();
 BLE.Scanner.Subscribe(onScan);
