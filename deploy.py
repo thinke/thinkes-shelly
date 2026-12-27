@@ -1,4 +1,4 @@
-# Usage: python3 deploy.py http://<shelly-ip> scripts/<name>.js <script-id> [component-keys-to-delete...]
+# Usage: python3 deploy.py http://<shelly-ip> scripts/<name>/<name>.js <script-id> [component-keys-to-delete...]
 import json, sys, urllib.request
 H, path, sid = sys.argv[1], sys.argv[2], int(sys.argv[3]); src = open(path, encoding='ascii').read()
 def rpc(m, p=None, ok_err=False):
