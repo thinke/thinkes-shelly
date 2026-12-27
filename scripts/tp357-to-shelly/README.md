@@ -14,7 +14,7 @@ The script slot `<script-id>` must already exist on the device. You can create i
 
 ## Virtual components
 
-Each sensor gets a slot that comes from its MAC address, so the same sensor always ends up on the same component IDs, also after a reboot or a script restart.
+When the script first sees a sensor, it picks a slot from the sensor's MAC address and saves it in KVS. From then on the sensor always has the same component IDs, also after a reboot, a script restart or a rename.
 
 ```
 slot = (last 2 MAC bytes as a number) % slots   # move to the next slot if it's taken
@@ -22,17 +22,41 @@ slot = (last 2 MAC bytes as a number) % slots   # move to the next slot if it's 
 
 | Component | ID | Name | Value |
 | --- | --- | --- | --- |
-| number | `idBase + 2*slot` | `<model> <tag> Temp` | °C, −40 … 70, step 0.1 |
-| number | `idBase + 2*slot + 1` | `<model> <tag> RH` | %, 0 … 100, step 1 |
-| group | `idBase + slot` | `<model> <tag>` | both numbers (if `group: true`) |
-| text | `batteryTextId` | `TP357 battery` | one for all sensors, e.g. `03671A full, 5D0B12 low` (if `battery: true`) |
+| number | `idBase + 2*slot` | `<name> Temp` | °C, −40 … 70, step 0.1 |
+| number | `idBase + 2*slot + 1` | `<name> RH` | %, 0 … 100, step 1 |
+| group | `idBase + slot` | `<name>` | both numbers (if `group: true`) |
+| text | `batteryTextId` | `TP357 battery` | one for all sensors, e.g. `Bedroom full, TP357S 46C6F5 low` (if `battery: true`) |
 
+- **`<name>`:** the sensor's name from KVS (see [Naming sensors](#naming-sensors)). It starts as `<model> <tag>`, e.g. `TP357S 03671A`.
 - **`<model>`:** the first word of the sensor's advertised name, e.g. `TP357S`. If the sensor hasn't sent a name, the script uses `TP357`.
-- **`<tag>`:** the last 3 bytes of the MAC address in upper-case hex, e.g. `e8:64:5d:03:67:1a` → `03671A`. The script looks for this tag in component names to find the components it created before.
+- **`<tag>`:** the last 3 bytes of the MAC address in upper-case hex, e.g. `e8:64:5d:03:67:1a` → `03671A`.
 - **Updates:** the script only sends a value when it changes. Values aren't saved on the device (`persisted: false`).
 - **Battery text:** if `text:<batteryTextId>` already exists with a different name, the script leaves it alone and doesn't show battery levels.
 
 **Component limit:** Shelly devices allow only a few virtual components (10 on The Pill). Each sensor uses 2, or 3 with a group card, and the battery text uses 1. With 10 components that's 4 sensors without group cards, or 3 with them. Set `group: false` to fit more sensors.
+
+## Naming sensors
+
+The script keeps its data in the device's key-value store (KVS):
+
+| KVS key | Value | Who writes it |
+| --- | --- | --- |
+| `tp357_<tag>` | The sensor's name, e.g. `"Bedroom"` | The script creates it with the default name when it first sees the sensor. You edit it. |
+| `tp357_slots` | Each sensor's slot, e.g. `{"03671A": 44}` | The script. Don't edit it. |
+
+To rename a sensor, set its key. In a browser:
+
+```
+http://<shelly-ip>/rpc/KVS.Set?key="tp357_03671A"&value="Bedroom"
+```
+
+Keep the double quotes, because the value must be JSON. Within `nameRefreshS` seconds (5 minutes by default), or right away after a script restart, the script renames the sensor's Temp, RH and group components and updates the battery text.
+
+- **Undoing a name:** set the key back to the default, e.g. `"TP357S 03671A"`. If you delete the key, the script recreates it with the sensor's current name.
+- **Home Assistant:** renaming keeps the component IDs, so Home Assistant keeps the same entities and their history. Their friendly names change to the new names, unless you've already named the entities inside Home Assistant. Entity IDs don't change.
+- **Limits:** KVS holds up to 50 keys, and each value can be at most 253 bytes. The script uses one key per sensor plus `tp357_slots`.
+- **Source of truth:** the names in KVS win. If you rename one of the script's components in the Shelly UI, the script changes it back to its KVS name the next time it sets the sensor up.
+- **Upgrading:** components made by older versions of this script have the tag in their names. The script recognises them once, keeps their IDs and names, and saves both to KVS.
 
 ## Configuration
 
@@ -45,6 +69,8 @@ These settings are in the `CFG` object at the top of the script.
 | `group` | `true` | Also create a group card for each sensor |
 | `battery` | `true` | Show all sensors' battery levels in one text component |
 | `batteryTextId` | 200 | ID of the battery text component |
+| `kvsPrefix` | `"tp357_"` | Prefix of the script's KVS keys |
+| `nameRefreshS` | 300 | How often, in seconds, to re-read names from KVS |
 | `maxQueue` | 30 | Skip value updates while this many RPC calls are waiting |
 | `debug` | `false` | Print extra log lines |
 
