@@ -362,7 +362,7 @@ function onScan(ev, res) {
 }
 
 if (!BLE.Scanner.isRunning()) {
-  BLE.Scanner.Start({ duration_ms: BLE.Scanner.INFINITE_SCAN, active: true });
+  BLE.Scanner.start({ duration_ms: BLE.Scanner.INFINITE_SCAN, active: true });
 }
 battInit();
 // Load the saved slots before handling any sensor, so ids stay the same.
@@ -376,6 +376,6 @@ call("KVS.Get", { key: slotsKey() }, function (res, err) {
     }
   }
   log("slots " + JSON.stringify(slots));
-  BLE.Scanner.Subscribe(onScan);
+  BLE.Scanner.subscribe(onScan);
   Timer.set(CFG.nameRefreshS * 1000, true, refreshNames);
 });
