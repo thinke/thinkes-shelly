@@ -4,7 +4,7 @@ Scripts for Shelly Gen3/Gen4 devices, one folder per script in `scripts/`, each 
 
 | Script | What it does |
 | --- | --- |
-| [tp357-to-shelly](scripts/tp357-to-shelly/) | Auto-discovers ThermoPro TP357/TP357S/TP358/TP359 BLE thermometers and shows each one's temperature and humidity as virtual components. |
+| [tp357-to-shelly](scripts/tp357-to-shelly/) | Auto-discovers ThermoPro TP357/TP357S/TP358/TP359 BLE thermometers and shows their temperature, humidity and battery level as virtual components. |
 
 ## Deploying
 
